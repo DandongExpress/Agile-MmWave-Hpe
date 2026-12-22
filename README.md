@@ -8,6 +8,8 @@ Physics-guided mmWave preprocessing for agile human pose estimation, implementin
 
 ### Physics-guided preprocessing for practical, privacy-preserving 3D human pose estimation
 
+Developed by [Shuntian Zheng](https://zhengshuntian.github.io/), University of Warwick.
+
 [![Paper](https://img.shields.io/badge/Paper-arXiv%3A2603.08236-B31B1B?logo=arxiv)](https://arxiv.org/abs/2603.08236)
 [![Python](https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![PyTorch](https://img.shields.io/badge/PyTorch-2.1%2B-EE4C2C?logo=pytorch&logoColor=white)](https://pytorch.org/)
