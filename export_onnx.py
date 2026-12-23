@@ -1,25 +1,31 @@
+"""Export a checkpoint to ONNX for inference without PyTorch, for example on a Raspberry Pi (see deploy/).
+
+    python export_onnx.py --checkpoint checkpoints/<name>.pt --output agile.onnx
+
+The exported model contains the front end and the PRN: radar cube [batch, 64, 64, 16] -> joints [batch, 26, 3] in mm.
+"""
+
 from __future__ import annotations
 
 import argparse
 
 import torch
 
-from models import AgileMmWaveHPE
+from evaluate import load_checkpoint
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--checkpoint", required=True)
-    parser.add_argument("--output", default="balanced.onnx")
-    arguments = parser.parse_args()
-    checkpoint = torch.load(arguments.checkpoint, map_location="cpu")
-    config = checkpoint["model"]
-    model = AgileMmWaveHPE(config).eval()
-    model.load_state_dict(checkpoint["state_dict"])
-    sample = torch.zeros(1, config["range_bins"], config["angle_bins"], config["doppler_bins"])
-    torch.onnx.export(model, sample, arguments.output, opset_version=15, input_names=["radar_cube"], output_names=["joints"], dynamic_axes={"radar_cube": {0: "batch"}, "joints": {0: "batch"}})
-    print(f"Exported {arguments.output}")
+def export(checkpoint, output):
+    model, _ = load_checkpoint(checkpoint)
+    torch.onnx.export(
+        model, (torch.rand(1, 64, 64, 16),), output, opset_version=18, dynamo=False,
+        input_names=["radar_cube"], output_names=["joints"], dynamic_axes={"radar_cube": {0: "batch"}, "joints": {0: "batch"}},
+    )
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--checkpoint", required=True)
+    parser.add_argument("--output", default="agile.onnx")
+    a = parser.parse_args()
+    export(a.checkpoint, a.output)
+    print(f"Exported {a.output}")

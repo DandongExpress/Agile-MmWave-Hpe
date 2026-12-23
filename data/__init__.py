@@ -1,3 +1,3 @@
-from .dataset import RadarPoseDataset
+from .mmradpose import MmRadPose
 
-__all__ = ["RadarPoseDataset"]
+__all__ = ["MmRadPose"]

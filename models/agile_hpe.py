@@ -1,39 +1,66 @@
 from __future__ import annotations
 
-from typing import Any, Dict
-
 import torch
 from torch import Tensor, nn
+from torch.nn import functional as functional
 
 from .physics import HierarchicalMultiScaleFusion, MotionContinuityPreservation, SpatialStructurePreservation
 from .pose_regressor import PoseRegressionNetwork
 
 
 class AgileMmWaveHPE(nn.Module):
-    """SSP -> MCP -> HMSF -> global pooling + PRN, as specified in the paper."""
+    """SSP -> MCP -> HMSF -> pooling -> PRN. Only the PRN is learned.
 
-    def __init__(self, config: Dict[str, Any]) -> None:
+    Input: magnitudes [batch, range, angle, Doppler] from ``data.radar.rad_cube``. Output: joints [batch, joints, 3] in mm,
+    relative to the pelvis.
+
+    ``pooling`` gives the output size (range, angle, Doppler) of the average pooling in Equation (10), one per body scale. The
+    coarse torso scale keeps few cells, the fine joint scale many. (1, 1, 1) for all scales is global pooling,
+    None leaves a scale out.
+    """
+
+    def __init__(self, config: dict, range_cells: int = 64, angle_cells: int = 64, doppler_cells: int = 16) -> None:
         super().__init__()
-        self.ssp = SpatialStructurePreservation(
-            config["range_bins"], config["angle_bins"], config["range_resolution_m"],
-            config["angle_min_deg"], config["angle_max_deg"], config["spatial_bounds_m"], config["spatial_bounds_deg"],
-        )
+        from data.radar import DOPPLER_BIN_MPS, beam_angles
+
+        self.config, self.pooling = config, [size and tuple(size) for size in config["pooling"]]
+        ranges = torch.linspace(*config["range_axis_m"], range_cells)
+        self.ssp = SpatialStructurePreservation(ranges, beam_angles(), config["spatial_bounds_m"], config["spatial_bounds_deg"])
         self.mcp = MotionContinuityPreservation(
-            config["doppler_bins"], config["max_velocity_mps"], config["velocity_bounds_mps"],
+            doppler_cells, DOPPLER_BIN_MPS * doppler_cells / 2, config["velocity_bounds_mps"],
             config["velocity_std_bounds_mps"], config["local_window_radius"],
         )
         self.hmsf = HierarchicalMultiScaleFusion(config["coarse_kernel"], config["medium_kernel"])
-        # Three pooled HMSF channels plus the three global MCP descriptors in Equation (10).
-        self.prn = PoseRegressionNetwork(6, config["hidden_dims"], config["num_joints"])
+        self.kernels = []
+        for size in self.pooling:
+            if size is None:
+                self.kernels.append(None)
+                continue
+            if range_cells % size[0] or angle_cells % size[1] or doppler_cells % size[2]:
+                raise ValueError(f"pooling size {size} does not divide the cube")
+            self.kernels.append((doppler_cells // size[2], range_cells // size[0], angle_cells // size[1]))
+        features = sum(r * a * d for r, a, d in filter(None, self.pooling)) + 3  # and the three motion descriptors of the MCP
+        self.prn = PoseRegressionNetwork(features, config["hidden_dims"], config["num_joints"])
+        # Mean and standard deviation of the features and of the poses of the training people.
+        self.register_buffer("feature_mean", torch.zeros(features))
+        self.register_buffer("feature_std", torch.ones(features))
+        self.register_buffer("pose_mean", torch.zeros(config["num_joints"], 3))
+        self.register_buffer("pose_std", torch.ones(config["num_joints"], 3))
 
     def front_end(self, radar_cube: Tensor) -> Tensor:
-        spatial_cube = self.ssp(radar_cube)
-        motion_cube, motion_descriptors = self.mcp(spatial_cube)
-        multiscale = self.hmsf(motion_cube)
-        pooled_multiscale = multiscale.mean(dim=(2, 3, 4))
-        return torch.cat((pooled_multiscale, motion_descriptors), dim=1)
+        """Physics-guided features [batch, features]. No learned parameters."""
+        cube = self.ssp(radar_cube)
+        # Logarithm relative to the mean of the frame. It keeps the order of the magnitudes, so the MCP sees the same dominant velocities.
+        cube = torch.log1p(cube / (0.2 * cube.mean(dim=(1, 2, 3), keepdim=True) + 1e-6))
+        cube, descriptors = self.mcp(cube)
+        scales = self.hmsf(cube)
+        pooled = [functional.avg_pool3d(scales[:, i : i + 1], k).flatten(1) for i, k in enumerate(self.kernels) if k]
+        return torch.cat([*pooled, descriptors], dim=1)
+
+    def regress(self, features: Tensor) -> Tensor:
+        return self.prn((features - self.feature_mean) / self.feature_std) * self.pose_std + self.pose_mean
 
     def forward(self, radar_cube: Tensor) -> Tensor:
         if radar_cube.ndim != 4:
             raise ValueError("Expected radar_cube with shape [batch, range, angle, doppler].")
-        return self.prn(self.front_end(radar_cube))
+        return self.regress(self.front_end(radar_cube))

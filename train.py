@@ -1,68 +1,130 @@
+"""Train Agile mmWave HPE on mmRadPose.
+
+    python train.py --config configs/mmradpose.yaml --out runs/seed0 [--seed 0]
+
+The front end has no learned parameters, so its features are computed once and kept on the GPU. The whole run needs about 3 GB of
+GPU memory and one to two minutes on an RTX 4090. The person in ``val_people`` is only used to report progress; the weights
+after the last epoch are kept. The test people are not read here, see evaluate.py.
+"""
+
 from __future__ import annotations
 
 import argparse
-import random
-from pathlib import Path
+import copy
+import json
+import math
+import os
+import time
 
-import numpy as np
 import torch
 import yaml
-from torch.nn import functional as functional
-from torch.utils.data import DataLoader
 
-from data import RadarPoseDataset
+from data.radar import rad_cube
+from evaluate import open_split
+from metrics import METRICS, evaluate
 from models import AgileMmWaveHPE
 
 
-def load_config(path: str) -> dict:
-    with open(path, "r", encoding="utf-8") as file:
-        return yaml.safe_load(file)
+def learning_rate(step, maximum, total, warm_up=0.1):
+    """One-cycle schedule: linear from 4 % to the maximum during the first tenth, then a cosine down to zero."""
+    up = max(1, int(warm_up * total))
+    if step < up:
+        return maximum * (0.04 + 0.96 * step / up)
+    return maximum * (1 + math.cos(math.pi * (step - up) / (total - up))) / 2
 
 
-def select_device(requested: str) -> torch.device:
-    return torch.device("cuda" if requested == "auto" and torch.cuda.is_available() else "cpu" if requested == "auto" else requested)
+@torch.no_grad()
+def compute_features(model, dataset, device, change=None):
+    """Front-end features of all frames [N, features] in half precision. ``change``: optional function applied to the cubes."""
+    features = None
+    for start, z in dataset.batches():
+        cube = rad_cube(z.to(device), model.config["range_axis_m"])
+        f = model.front_end(change(cube) if change else cube).half()
+        if features is None:
+            features = torch.empty(len(dataset), f.shape[1], dtype=f.dtype, device=device)
+        features[start : start + len(f)] = f
+    return features
 
 
-def evaluate(model: torch.nn.Module, loader: DataLoader, device: torch.device) -> float:
+@torch.no_grad()
+def regress(model, features, size=4096):
     model.eval()
-    errors = []
-    with torch.no_grad():
-        for radar, joints in loader:
-            prediction = model(radar.to(device))
-            errors.append((prediction.cpu() - joints).norm(dim=-1).reshape(-1))
-    return torch.cat(errors).mean().item() * 1000.0
+    return torch.cat([model.regress(f.float()) for f in features.split(size)])
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Train Agile mmWave HPE on canonical HuPR NPZ splits.")
-    parser.add_argument("--config", required=True)
-    arguments = parser.parse_args()
-    config = load_config(arguments.config)
-    seed = config["seed"]
-    random.seed(seed); np.random.seed(seed); torch.manual_seed(seed)
-    device = select_device(config["device"])
-    root, data_cfg, train_cfg = Path(config["data"]["root"]), config["data"], config["train"]
-    train_loader = DataLoader(RadarPoseDataset(root / data_cfg["train_file"]), batch_size=train_cfg["batch_size"], shuffle=True, num_workers=data_cfg["num_workers"])
-    val_loader = DataLoader(RadarPoseDataset(root / data_cfg["val_file"]), batch_size=train_cfg["batch_size"], num_workers=data_cfg["num_workers"])
-    model = AgileMmWaveHPE(config["model"]).to(device)
-    optimizer = torch.optim.Adam(model.parameters(), lr=train_cfg["learning_rate"], weight_decay=train_cfg["weight_decay"])
-    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=train_cfg["epochs"])
-    checkpoint_dir = Path(train_cfg["checkpoint_dir"]); checkpoint_dir.mkdir(parents=True, exist_ok=True)
-    checkpoint_path = checkpoint_dir / f"{Path(arguments.config).stem}.pth"
-    best_error = float("inf")
-    for epoch in range(1, train_cfg["epochs"] + 1):
+def fit(model, features, poses, options, on_epoch=None):
+    """Trains the PRN. ``on_epoch(epoch, training error, seconds, losses)`` is called after every epoch."""
+    device, n = features.device, len(features) // options["batch_size"]
+    sample = features[::7].float()
+    mean, std = sample.mean(0), sample.std(0)
+    model.feature_mean.copy_(mean), model.feature_std.copy_(std + 1e-3 * sample.std() + 1e-6)
+    model.pose_mean.copy_(poses.mean(0)), model.pose_std.copy_(poses.std(0) + 1e-3)  # the pelvis is constant
+    adamw = torch.optim.AdamW(model.prn.parameters(), options["lr"], weight_decay=options["weight_decay"], fused=device.type == "cuda")
+    total, step, start = options["epochs"] * n, 0, time.time()
+    for epoch in range(1, options["epochs"] + 1):
         model.train()
-        for radar, joints in train_loader:
-            optimizer.zero_grad(set_to_none=True)
-            loss = functional.mse_loss(model(radar.to(device)), joints.to(device))
-            loss.backward(); optimizer.step()
-        scheduler.step()
-        val_error = evaluate(model, val_loader, device)
-        print(f"epoch={epoch:03d} val_majpe_mm={val_error:.3f}")
-        if val_error < best_error:
-            best_error = val_error
-            torch.save({"state_dict": model.state_dict(), "model": config["model"], "config": config, "val_majpe_mm": val_error}, checkpoint_path)
+        losses = []
+        for batch in torch.randperm(len(features), device=device)[: n * options["batch_size"]].view(n, -1):
+            for group in adamw.param_groups:
+                group["lr"] = learning_rate(step, options["lr"], total)
+            loss = (model.regress(features[batch].float()) - poses[batch]).norm(dim=-1).mean()  # mean joint distance in mm
+            adamw.zero_grad(set_to_none=True)
+            loss.backward()
+            adamw.step()
+            losses.append(loss.detach())
+            step += 1
+        losses = torch.stack(losses)
+        if not losses.isfinite().all():
+            raise RuntimeError("the loss is not finite")
+        if on_epoch:
+            on_epoch(epoch, losses.mean().item(), time.time() - start, losses)
+    return model.eval()
+
+
+def save_checkpoint(model, config, path, **more):
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    torch.save({"model": {k: v.cpu() for k, v in model.state_dict().items()}, "config": config, **more}, path)
+    return path
+
+
+def train(config, out, device="cuda", root=None):
+    """-> path of the checkpoint."""
+    config = copy.deepcopy(config)
+    path, root = os.path.join(out, "last.pt"), root or config["data"]["root"]
+    if os.path.exists(path):
+        if torch.load(path, map_location="cpu", weights_only=True)["config"] != config:
+            raise SystemExit(f"{path} was trained with other settings; use another folder")
+        print(f"{path}: already finished")
+        return path
+    torch.manual_seed(config["train"]["seed"])
+    model = AgileMmWaveHPE(config["model"]).to(device)
+    data, val = open_split(root, "train", config), open_split(root, "val", config)
+    print(f"{sum(p.numel() for p in model.parameters()) / 1e6:.2f} M parameters, {len(data)} training and {len(val)} validation frames")
+    features, val_features = compute_features(model, data, device), compute_features(model, val, device)
+    history = []
+
+    def report(epoch, error, seconds, _):
+        m = evaluate(regress(model, val_features).cpu().numpy(), val.pose, val.recording, val.frame)
+        history.append({"epoch": epoch, "train_MPJPE": error, **{k: m[k] for k in METRICS}})
+        print(f"epoch {epoch:2d}: training error {error:.1f} mm | validation " + " ".join(f"{k} {m[k]:.2f}" for k in METRICS), flush=True)
+
+    fit(model, features, torch.from_numpy(data.pose).to(device), config["train"], report)
+    save_checkpoint(model, config, path)
+    with open(os.path.join(out, "history.json"), "w") as f:
+        json.dump(history, f, indent=1)
+    return path
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--config", default="configs/mmradpose.yaml")
+    parser.add_argument("--out", required=True)
+    parser.add_argument("--root", help="prepared data; default: data.root of the configuration")
+    parser.add_argument("--seed", type=int)
+    parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    a = parser.parse_args()
+    with open(a.config, encoding="utf8") as f:
+        config = yaml.safe_load(f)
+    if a.seed is not None:
+        config["train"]["seed"] = a.seed
+    train(config, a.out, a.device, a.root)

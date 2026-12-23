@@ -1,51 +1,59 @@
+"""Test a checkpoint on mmRadPose.
+
+    python evaluate.py --checkpoint checkpoints/<name>.pt [--split test|val] [--filter]
+
+Prints MPJPE and PA-MPJPE in mm, MPJVE and AKV in mm per frame. The network sees one frame at a time. With --filter, the causal
+motion filter (models/motion_filter.py) runs over its output.
+"""
+
 from __future__ import annotations
 
 import argparse
-from pathlib import Path
 
+import numpy as np
 import torch
-from torch.utils.data import DataLoader
 
-from data import RadarPoseDataset
-from models import AgileMmWaveHPE
-from train import load_config, select_device
-
-
-def pa_majpe(prediction: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
-    """Per-sample similarity Procrustes alignment, followed by MAJPE in metres."""
-    prediction = prediction - prediction.mean(dim=1, keepdim=True)
-    target_centered = target - target.mean(dim=1, keepdim=True)
-    covariance = prediction.transpose(1, 2) @ target_centered
-    left, _, right_t = torch.linalg.svd(covariance)
-    rotation = right_t.transpose(1, 2) @ left.transpose(1, 2)
-    determinant = torch.det(rotation)
-    correction = torch.eye(3, device=prediction.device).expand(len(prediction), -1, -1).clone()
-    correction[:, 2, 2] = determinant.sign()
-    rotation = right_t.transpose(1, 2) @ correction @ left.transpose(1, 2)
-    scale = (target_centered * (prediction @ rotation)).sum(dim=(1, 2)) / prediction.square().sum(dim=(1, 2)).clamp_min(1e-8)
-    return ((prediction @ rotation) * scale[:, None, None] - target_centered).norm(dim=-1).mean(dim=1)
+from data import MmRadPose
+from data.radar import rad_cube
+from metrics import METRICS, evaluate
+from models import AgileMmWaveHPE, filter_recordings
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--config", required=True)
-    parser.add_argument("--checkpoint", required=True)
-    arguments = parser.parse_args()
-    config, device = load_config(arguments.config), select_device(load_config(arguments.config)["device"])
-    checkpoint = torch.load(arguments.checkpoint, map_location=device)
-    model = AgileMmWaveHPE(checkpoint.get("model", config["model"])).to(device)
-    model.load_state_dict(checkpoint["state_dict"]); model.eval()
-    data_cfg = config["data"]
-    loader = DataLoader(RadarPoseDataset(Path(data_cfg["root"]) / data_cfg["test_file"]), batch_size=config["train"]["batch_size"], num_workers=data_cfg["num_workers"])
-    absolute_errors, aligned_errors = [], []
-    with torch.no_grad():
-        for radar, joints in loader:
-            prediction, joints = model(radar.to(device)), joints.to(device)
-            absolute_errors.append((prediction - joints).norm(dim=-1).reshape(-1))
-            aligned_errors.append(pa_majpe(prediction, joints))
-    print(f"MAJPE: {torch.cat(absolute_errors).mean().item() * 1000:.3f} mm")
-    print(f"PA-MAJPE: {torch.cat(aligned_errors).mean().item() * 1000:.3f} mm")
+def load_checkpoint(path, device="cpu"):
+    """-> model in evaluation mode, configuration."""
+    checkpoint = torch.load(path, map_location="cpu", weights_only=True)
+    model = AgileMmWaveHPE(checkpoint["config"]["model"])
+    model.load_state_dict(checkpoint["model"])
+    return model.float().to(device).eval(), checkpoint["config"]
+
+
+def open_split(root, split, config):
+    return MmRadPose(root, split, config["data"]["val_people"], config["data"]["test_people"])
+
+
+@torch.no_grad()
+def predict(model, dataset, device):
+    """Joints of every frame [N, joints, 3] in mm, relative to the pelvis."""
+    axis = model.config["range_axis_m"]
+    return np.concatenate([model(rad_cube(z.to(device), axis)).cpu().numpy() for _, z in dataset.batches()])
+
+
+def scores(poses, dataset, filter_config=None):
+    """Metrics of the predictions, after the motion filter if its configuration is given."""
+    if filter_config:
+        poses = filter_recordings(poses, dataset.recording, dataset.frame, filter_config["gain"], filter_config["dead_zone_mm"])
+    return evaluate(poses, dataset.pose, dataset.recording, dataset.frame)
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--checkpoint", required=True)
+    parser.add_argument("--root", default="data/mmradpose_prepared", help="prepared data")
+    parser.add_argument("--split", default="test", choices=["test", "val"])
+    parser.add_argument("--filter", action="store_true", help="apply the causal motion filter")
+    parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    a = parser.parse_args()
+    model, config = load_checkpoint(a.checkpoint, a.device)
+    dataset = open_split(a.root, a.split, config)
+    m = scores(predict(model, dataset, a.device), dataset, config["filter"] if a.filter else None)
+    print(f"{len(dataset)} frames  " + "  ".join(f"{k} {m[k]:.2f}" for k in METRICS))

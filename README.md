@@ -1,138 +1,218 @@
-# Agile-MmWave-Hpe
-
-Physics-guided mmWave preprocessing for agile human pose estimation, implementing the paper's deterministic **SSP**, **MCP**, and **HMSF** front end followed by its lightweight **PRN** regressor.
-
-<div align="center">
-
 # Agile mmWave HPE
 
-### Physics-guided preprocessing for practical, privacy-preserving 3D human pose estimation
+**ICME 2026** | [Paper](https://arxiv.org/abs/2603.08236)
 
-Developed by [Shuntian Zheng](https://zhengshuntian.github.io/), University of Warwick.
+[Shuntian Zheng](https://zhengshuntian.github.io/), Jiaqi Li, Minzhe Ni, Xiaoman Lu, Yu Guan
 
-[![Paper](https://img.shields.io/badge/Paper-arXiv%3A2603.08236-B31B1B?logo=arxiv)](https://arxiv.org/abs/2603.08236)
-[![Python](https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![PyTorch](https://img.shields.io/badge/PyTorch-2.1%2B-EE4C2C?logo=pytorch&logoColor=white)](https://pytorch.org/)
-[![ONNX Runtime](https://img.shields.io/badge/ONNX_Runtime-edge--ready-005CED?logo=onnx&logoColor=white)](https://onnxruntime.ai/)
-
-**Why learn what radar physics already knows?**
-
-*Replace oversized learned radar front ends with deterministic spatial and motion priors, then recover 3D pose with a compact regressor.*
-
-</div>
-
-<!--
-Hero image placeholder: after generating the image described in assets/IMAGE_PROMPT.md,
-save it as assets/hero-mmwave-pose.jpg and uncomment the block below.
+Code for *Why Learn What Physics Already Knows? Realizing Agile mmWave-based Human Pose Estimation via Physics-Guided Preprocessing*: a radar front end without learned parameters, followed by a small regressor. Data preparation, pre-trained weights, training and testing on the public mmRadPose dataset run with one command.
 
 <p align="center">
-  <img src="assets/hero-mmwave-pose.jpg" alt="A mmWave radar sensing a moving person and producing a 3D pose" width="100%">
-</p>
--->
-
-<p align="center">
-  <img src="assets/visualization.png"  width="99%">
+  <img src="assets/visualization.png" width="99%">
 </p>
 
-## Why This Matters
+---
 
-mmWave radar can sense human structure and motion without cameras, preserving privacy and remaining robust when light is poor. Yet many radar pose-estimation systems discard these physical cues behind large learned front ends, making them difficult to deploy where they matter most: on low-power, always-on devices.
+## Overview
 
-This project turns the range-angle-Doppler (RAD) cube into a human-centric descriptor using deterministic operations grounded in radar sensing and human kinematics. The result is not merely a smaller network: it is a route from laboratory-scale radar HPE to real edge deployment.
-
-| On the HuPR benchmark | Our physics-guided pipeline |
-|---|---:|
-| Trainable parameters | **5.1M** |
-| MAJPE | **64.16 mm** |
-| PA-MAJPE | **60.29 mm** |
-| Raspberry Pi 5 throughput | **18.2 FPS** |
-| Raspberry Pi 5 peak runtime memory | **7.3 MB** |
-
-The paper reports a **55.7-88.9% parameter reduction** relative to representative mmWave HPE baselines while retaining competitive accuracy.
-
-## Core Idea
+mmWave radar senses people without a camera and works in the dark. Many radar pose networks spend most of their parameters on a learned front end. This project replaces that front end with fixed operations from radar physics and human kinematics, and learns only a small regressor.
 
 ```mermaid
 flowchart LR
-    RAD["RAD cube\nrange x angle x Doppler"] --> SSP["SSP\nspatial structure"]
-    SSP --> MCP["MCP\nmotion continuity"]
-    MCP --> HMSF["HMSF\nbody-scale fusion"]
-    HMSF --> PRN["PRN\nlightweight MLP"]
-    PRN --> Pose["3D human pose"]
+    RAD["Radar cube\nrange x angle x Doppler"] --> SSP["SSP\nwhere a person can be"]
+    SSP --> MCP["MCP\nhow a person can move"]
+    MCP --> HMSF["HMSF\ntorso, limb, joint scale"]
+    HMSF --> PRN["PRN\ntwo hidden layers"]
+    PRN --> Pose["3D pose"]
 ```
 
-1. **Spatial Structure Preservation (SSP):** selects the anthropometrically plausible range-angle region and suppresses background returns.
-2. **Motion Continuity Preservation (MCP):** extracts the dominant Doppler velocity at each spatial cell, then keeps locally consistent human motion.
-3. **Hierarchical Multi-Scale Fusion (HMSF):** fuses coarse, medium, and fine RAD features aligned with torso, limb, and joint scales.
-4. **Pose Regression Network (PRN):** maps pooled physics-guided features and global motion descriptors to 17 three-dimensional joints.
+1. **Spatial Structure Preservation (SSP)** keeps the range and angle region where a person can be.
+2. **Motion Continuity Preservation (MCP)** takes the dominant Doppler velocity of every cell, keeps the cells that move like a person, and describes the motion of the whole frame with three numbers.
+3. **Hierarchical Multi-Scale Fusion (HMSF)** builds three versions of the cube with average pooling: coarse (torso), medium (limbs), fine (joints).
+4. **Pose Regression Network (PRN)** maps the pooled features to the 3D joints. It is an MLP with two hidden layers and the only learned part, 5.1 M parameters.
 
-The front end contains **no learnable parameters**. Its interpretable thresholds and pooling scales provide runtime adaptability without changing the PRN weights.
+The model sees one frame at a time.
 
-## Paper-To-Code Map
+| Paper | Code |
+|---|---|
+| SSP, Eq. (1)-(2) | `SpatialStructurePreservation` in `models/physics.py` |
+| MCP, Eq. (3)-(7) | `MotionContinuityPreservation` in `models/physics.py` |
+| HMSF, Eq. (8)-(9) | `HierarchicalMultiScaleFusion` in `models/physics.py` |
+| Pooling, Eq. (10) | `front_end` in `models/agile_hpe.py` |
+| PRN, Eq. (11)-(12) | `models/pose_regressor.py` |
 
-| Paper module | Source | Exact role |
-|---|---|---|
-| SSP, Eq. (1)-(2) | `models/physics.py` | Range-angle anthropometric mask, broadcast across Doppler. |
-| MCP, Eq. (3)-(7) | `models/physics.py` | Dominant velocity, local mean/variance consistency, global motion descriptors. |
-| HMSF, Eq. (8)-(9) | `models/physics.py` | Three-scale 3D average pooling, trilinear restoration, concatenation. |
-| PRN, Eq. (10)-(12) | `models/pose_regressor.py` | Global descriptor to 17-joint 3D pose through a two-ReLU-layer MLP. |
+### Settings for mmRadPose
 
-## Quick Start
+- **Pooling.** Every scale is pooled to its own small grid of range × angle × Doppler cells: 4 × 4 × 4 (coarse), 8 × 8 × 8 (medium) and 16 × 16 × 16 (fine). The regressor therefore knows where in the scene the energy is. Global pooling, as written in Eq. (10), is the setting `pooling: [[1, 1, 1], [1, 1, 1], [1, 1, 1]]`.
+- **Angle axis.** The radar of mmRadPose has a 2D antenna array. The 64 angle cells are 32 azimuth beams followed by 32 elevation beams.
+- **Thresholds.** The region of SSP is 2.4 to 5.0 m and ±60°, where the participants stand. The velocity limits of MCP are wide, because most body parts move slowly in this dataset.
+- **Scaling.** Static returns are removed, and the magnitudes enter as logarithms relative to the mean of the frame.
 
-### 1. Install
+---
+
+## Getting Started
+
+### Requirements
+
+- Python >= 3.9, PyTorch >= 2.1 (tested with Python 3.11 and PyTorch 2.14)
+- An NVIDIA GPU with about 3 GB of free memory; testing also runs on the CPU, slowly
+- Disk space for mmRadPose: 71 GB for the download, 71 GB unpacked, 22 GB for the prepared data
 
 ```bash
+git clone https://github.com/DandongExpress/Agile-MmWave-Hpe.git
+cd Agile-MmWave-Hpe
 pip install -r requirements.txt
 ```
 
-### 2. Prepare HuPR
+### Quick start: mmRadPose in one command
 
-Download HuPR, preserve its official train/validation/test split, and follow [data/README.md](data/README.md). The canonical format is a paired RAD tensor and 3D joint array per split:
+1. Download `mmRadPose_rawdata.tar` from [Zenodo](https://zenodo.org/records/14738837) and unpack it into `data/`:
 
-```text
-data/HuPR/
-  train.npz    # rad [N, 64, 64, 16], joints [N, 17, 3]
-  val.npz
-  test.npz
-```
+   ```bash
+   tar -xf mmRadPose_rawdata.tar -C data/
+   ```
 
-Complex RAD cubes are accepted and converted to reflection magnitude during loading. Axis order must remain **range, angle, Doppler**.
+   ```
+   data/mmRadPose_rawdata/
+   ├── radar/       # data_cube_parsed_<id>.npz
+   └── skeletons/   # skeleton_<id>.npy
+   ```
 
-### 3. Train And Evaluate
+2. Run
 
-```bash
-python train.py --config configs/balanced.yaml
-python evaluate.py --config configs/balanced.yaml --checkpoint checkpoints/balanced.pth
-```
+   ```bash
+   python run.py --data data/mmRadPose_rawdata
+   ```
 
-### 4. Export For Edge Inference
+   This prepares the data (once, about 15 minutes), builds the model, loads the [pre-trained checkpoints](#pre-trained-checkpoints) and tests them. At the end it prints MPJPE, PA-MPJPE, MPJVE and AKV on the test people, frame by frame and with the [motion filter](#motion-filter).
 
-```bash
-python export_onnx.py --checkpoint checkpoints/balanced.pth --output balanced.onnx
-python deploy/run_rpi.py --model balanced.onnx --rad frame.npy
-```
+3. To also train the model from scratch and test it in the same way, add `--train`:
 
-See [deploy/README.md](deploy/README.md) for the Raspberry Pi input contract.
+   ```bash
+   python run.py --data data/mmRadPose_rawdata --train
+   ```
 
-## Runtime Profiles
+   On an RTX 4090 this takes one to two minutes.
 
-The five provided configurations expose the paper's deployment-time controls: range-angle ROI, Doppler and variance thresholds, local-consistency window, and two pooling scales.
-
-| Profile | Primary intent | Configuration |
-|---|---|---|
-| Ultra-Light | Maximum throughput | `configs/ultra_light.yaml` |
-| Light | Low-resource inference | `configs/light.yaml` |
-| Balanced | Accuracy-efficiency trade-off | `configs/balanced.yaml` |
-| High-Precision | Greater feature detail | `configs/high_precision.yaml` |
-| Ultra-Precision | Highest retained spatial detail | `configs/ultra_precision.yaml` |
-
-## Reproducibility
+**Already prepared the data for [PULSE](https://github.com/DandongExpress/Doppler-Prompting-for-Stable-mmWave-based-Human-Pose-Estimation)?** The format is the same. Use that folder and skip the preparation:
 
 ```bash
-python -m pytest tests
+python run.py --prepared ../PULSE/data/mmradpose_prepared
 ```
 
-The test suite covers deterministic front-end behavior, model tensor shapes, a train/evaluate checkpoint round trip, and ONNX export using synthetic RAD data.
+Useful options: `--seeds 0` tests one checkpoint instead of three, `--train_seeds 0 1 2` trains several models. `python run.py --help` lists all of them.
+
+**Split.** The split is by person: participants 1, 2 and 12 are the test set, participant 3 is the validation set, the other eight are the training set. It can be changed in `configs/mmradpose.yaml`.
+
+**Metrics.** MPJPE and PA-MPJPE (after the best rotation and translation) in mm over 26 joints relative to the pelvis; the paper calls them MAJPE and PA-MAJPE. MPJVE is the error of the joint velocity and AKV the mean speed of the predicted joints, both in mm per frame.
+
+### Step by step
+
+`run.py` calls these scripts, which can also be used on their own:
+
+```bash
+# raw recordings -> data/mmradpose_prepared
+python data/preprocess_mmradpose.py --data data/mmRadPose_rawdata
+
+# train
+python train.py --config configs/mmradpose.yaml --out runs/seed0
+
+# test any checkpoint, frame by frame or with the motion filter
+python evaluate.py --checkpoint runs/seed0/last.pt
+python evaluate.py --checkpoint runs/seed0/last.pt --filter
+```
+
+### Use the model in your own code
+
+```python
+import torch
+from data.radar import rad_cube
+from evaluate import load_checkpoint, open_split
+
+model, config = load_checkpoint("checkpoints/<name>.pt", "cuda")
+data = open_split("data/mmradpose_prepared", "test", config)
+
+spectra = data.spectra(0, 8)                                       # the first 8 test frames
+cube = rad_cube(spectra.cuda(), config["model"]["range_axis_m"])   # [8, 64 range, 64 angle, 16 Doppler]
+with torch.no_grad():
+    joints = model(cube)                                           # [8, 26, 3] in mm, relative to the pelvis
+```
+
+### Motion filter
+
+The model has no memory, so its output jitters from frame to frame. `models/motion_filter.py` is an optional causal filter without learned parameters: each joint follows the new prediction by half of the change and ignores changes below 30 mm. It uses the previous output, so results with the filter are not single-frame results. It is not part of the paper.
+
+---
+
+## Pre-trained Checkpoints
+
+| Model | Dataset | Input | Parameters | Files |
+|---|---|---|---|---|
+| Agile mmWave HPE | mmRadPose | current frame | 5.1 M | [seed 0](checkpoints/Agile-1F_mmRadPose_26j_test-p1p2p12_ep20_seed0.pt) · [seed 1](checkpoints/Agile-1F_mmRadPose_26j_test-p1p2p12_ep20_seed1.pt) · [seed 2](checkpoints/Agile-1F_mmRadPose_26j_test-p1p2p12_ep20_seed2.pt) |
+
+The files are in `checkpoints/` and come with `git clone`. Each one holds the weights in half precision and the full configuration. The file name gives the model, the dataset, the number of joints, the test people, the epochs and the seed.
+
+---
+
+## Results in the paper (HuPR)
+
+| | Agile mmWave HPE |
+|---|---:|
+| Parameters | 5.1 M |
+| MAJPE | 64.16 mm |
+| PA-MAJPE | 60.29 mm |
+| Raspberry Pi 5 throughput | 18.2 FPS |
+
+These numbers are from the paper and were measured on HuPR. The checkpoints here are trained on mmRadPose, a different dataset with other people, radar and joints, so the two cannot be compared.
+
+---
+
+## Repository Structure
+
+```
+Agile-MmWave-Hpe/
+├── run.py                     # Everything in one command: data, weights, test, training
+├── train.py                   # Training
+├── evaluate.py                # Test one checkpoint
+├── metrics.py                 # MPJPE, PA-MPJPE, MPJVE, AKV
+├── export_onnx.py             # Export for inference without PyTorch
+├── configs/mmradpose.yaml     # All settings
+├── checkpoints/               # Pre-trained weights
+├── weights.json               # Names and checksums of the weights
+├── data/                      # Place the dataset here
+│   ├── preprocess_mmradpose.py   # Raw recordings -> prepared data
+│   ├── radar.py               # Radar processing: spectra -> radar cube
+│   └── mmradpose.py           # Prepared data, split by person
+├── models/
+│   ├── physics.py             # SSP, MCP, HMSF
+│   ├── pose_regressor.py      # PRN
+│   ├── agile_hpe.py           # The complete model
+│   └── motion_filter.py       # Optional causal filter of the output
+├── deploy/                    # Inference with ONNX Runtime
+└── tests/                     # Unit tests, no dataset needed
+```
+
+---
+
+## Hyperparameters
+
+Settings of `configs/mmradpose.yaml`:
+
+| Parameter | Value |
+|---|---|
+| Radar cube (range × angle × Doppler) | 64 × 64 × 16 |
+| SSP region | 2.4 to 5.0 m, ±60° |
+| MCP velocity | 0.05 to 3.0 m/s |
+| MCP local standard deviation | at most 3.0 m/s, 3 × 3 window |
+| HMSF kernels | 9 (coarse), 5 (medium) |
+| Pooled grids | 4 × 4 × 4, 8 × 8 × 8, 16 × 16 × 16 |
+| PRN hidden layers | 904, 904 |
+| Loss | mean joint distance |
+| Optimizer | AdamW, weight decay 0.05 |
+| Learning rate | one-cycle, at most 1e-3 |
+| Batch size | 256 |
+| Epochs | 20 |
+
+---
 
 ## Citation
 
@@ -144,3 +224,11 @@ The test suite covers deterministic front-end behavior, model tensor shapes, a t
   year={2026}
 }
 ```
+
+---
+
+## Licence
+
+This project is released under the Apache License 2.0.
+
+The mmRadPose dataset has its own licence (CC BY-SA 4.0); see its [download page](https://zenodo.org/records/14738837).

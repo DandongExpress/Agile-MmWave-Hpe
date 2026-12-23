@@ -1,9 +1,9 @@
-# Raspberry Pi 5 Deployment
-
-The paper uses Raspberry Pi 5 CPU-only inference with a TI AWR1843BOOST producing $64\times64\times16$ RAD cubes. Install the dependencies from `requirements.txt`, export a trained checkpoint, then run:
+# Inference without PyTorch
 
 ```bash
-python deploy/run_rpi.py --model balanced.onnx --rad frame.npy
+pip install onnx onnxruntime
+python export_onnx.py --checkpoint checkpoints/<name>.pt --output agile.onnx     # on the computer with PyTorch
+python deploy/run_rpi.py --model agile.onnx --rad frames.npy                     # on the device
 ```
 
-`frame.npy` must contain one range-angle-Doppler cube in that axis order. Radar packet acquisition, ADC reconstruction, and FFT generation are board/firmware-specific and must produce this tensor before this runner is invoked.
+The exported model contains the physics-guided front end and the regressor. Its input is a magnitude cube with the axes range (64), angle (64: 32 azimuth, then 32 elevation beams) and Doppler (16), as made by `rad_cube` in `data/radar.py`. Reading the radar and computing the cube depend on the board and are not part of this repository.

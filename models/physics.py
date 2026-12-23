@@ -13,25 +13,18 @@ class SpatialStructurePreservation(nn.Module):
     """Equation (1)-(2): anthropometric range-angle masking."""
 
     def __init__(
-        self,
-        range_bins: int,
-        angle_bins: int,
-        range_resolution_m: float,
-        angle_min_deg: float,
-        angle_max_deg: float,
-        range_bounds_m: Sequence[float],
-        angle_bounds_deg: Sequence[float],
+        self, ranges_m: Tensor, angles_deg: Tensor, range_bounds_m: Sequence[float], angle_bounds_deg: Sequence[float]
     ) -> None:
+        """ranges_m [R] and angles_deg [A]: physical position of every cell of the radar cube."""
         super().__init__()
-        ranges = torch.arange(range_bins, dtype=torch.float32) * range_resolution_m
-        angles = torch.linspace(angle_min_deg, angle_max_deg, angle_bins)
+        tolerance = 1e-3
         mask = (
-            (ranges[:, None] >= range_bounds_m[0])
-            & (ranges[:, None] <= range_bounds_m[1])
-            & (angles[None, :] >= angle_bounds_deg[0])
-            & (angles[None, :] <= angle_bounds_deg[1])
+            (ranges_m[:, None] >= range_bounds_m[0] - tolerance)
+            & (ranges_m[:, None] <= range_bounds_m[1] + tolerance)
+            & (angles_deg[None, :] >= angle_bounds_deg[0] - tolerance)
+            & (angles_deg[None, :] <= angle_bounds_deg[1] + tolerance)
         )
-        self.register_buffer("spatial_mask", mask.to(torch.float32))
+        self.register_buffer("spatial_mask", mask.to(torch.float32), persistent=False)
 
     def forward(self, radar_cube: Tensor) -> Tensor:
         return radar_cube * self.spatial_mask[None, :, :, None]
