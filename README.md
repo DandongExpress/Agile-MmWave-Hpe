@@ -1,16 +1,16 @@
 # Agile mmWave HPE
 
-**ICME 2026** | [Paper](https://arxiv.org/abs/2603.08236)
+**ICME 2026** | [Paper](https://arxiv.org/abs/2603.08236) | [IEEE Xplore](https://doi.org/10.1109/icme66108.2026.11790633) | [Tutorial](https://dandongexpress.github.io/RadarHPE-Toolbox/) | [Colab](https://colab.research.google.com/github/DandongExpress/RadarHPE-Toolbox/blob/main/notebooks/radar_to_pose.ipynb) | [Hugging Face](https://huggingface.co/shuntian-zheng/Agile-mmWave-HPE)
 
 [Shuntian Zheng](https://zhengshuntian.github.io/), Jiaqi Li, Minzhe Ni, Xiaoman Lu, Yu Guan
 
 Code for *Why Learn What Physics Already Knows? Realizing Agile mmWave-based Human Pose Estimation via Physics-Guided Preprocessing*: a radar front end without learned parameters, followed by a small regressor. Data preparation, pre-trained weights, training and testing on the public mmRadPose dataset run with one command.
 
-**Update: We have provided the complete code and weight files for Pulse, tested on the mmRadpose dataset, which includes 3D labels derived from motion capture, making it particularly well-suited for analyzing patterns in accuracy variations regarding position and velocity.
+***Update: We have provided the complete code and weight files for Agile, tested on the mmRadPose dataset, which includes 3D labels derived from motion capture, making it particularly well-suited for analyzing patterns in accuracy variations regarding position and velocity.***
 
-You can run the tests with a single click.
+**You can run the tests with a single click.**
 
-**
+**New to mmWave radar?** The [step-by-step tutorial](https://dandongexpress.github.io/RadarHPE-Toolbox/) starts with the raw radar signal and ends with a 3D pose. Agile is one of the two models in it. It uses a small sample of real data, so you do not need to download the full dataset. You can also run it [in Colab](https://colab.research.google.com/github/DandongExpress/RadarHPE-Toolbox/blob/main/notebooks/radar_to_pose.ipynb).
 
 <p align="center">
   <img src="assets/visualization.png" width="99%">
@@ -157,6 +157,19 @@ The model has no memory, so its output jitters from frame to frame. `models/moti
 
 The files are in `checkpoints/` and come with `git clone`. Each one holds the weights in half precision and the full configuration. The file name gives the model, the dataset, the number of joints, the test people, the epochs and the seed.
 
+The same files are on [Hugging Face](https://huggingface.co/shuntian-zheng/Agile-mmWave-HPE). With the [RadarHPE-Toolbox](https://github.com/DandongExpress/RadarHPE-Toolbox) you can load them in two lines, without preparing any data:
+
+```bash
+pip install huggingface_hub git+https://github.com/DandongExpress/RadarHPE-Toolbox.git
+```
+
+```python
+import radarhpe
+
+model = radarhpe.create_model('agile_hpe', pretrained='shuntian-zheng/Agile-mmWave-HPE')
+predicted, true = radarhpe.predict(model, radarhpe.load_sample())[1]     # [60 frames, 26 joints, 3] in mm
+```
+
 ---
 
 ## Results in the paper (HuPR)
@@ -217,6 +230,13 @@ Settings of `configs/mmradpose.yaml`:
 | Learning rate | one-cycle, at most 1e-3 |
 | Batch size | 256 |
 | Epochs | 20 |
+
+---
+
+## Related Projects
+
+- [RadarHPE-Toolbox](https://github.com/DandongExpress/RadarHPE-Toolbox): tutorial, shared data loaders, metrics and models for mmWave human pose estimation
+- [PULSE](https://github.com/DandongExpress/Doppler-Prompting-for-Stable-mmWave-based-Human-Pose-Estimation) (ICML 2026): Doppler as a screened motion prompt, for stable poses
 
 ---
 
