@@ -6,6 +6,12 @@
 
 Code for *Why Learn What Physics Already Knows? Realizing Agile mmWave-based Human Pose Estimation via Physics-Guided Preprocessing*: a radar front end without learned parameters, followed by a small regressor. Data preparation, pre-trained weights, training and testing on the public mmRadPose dataset run with one command.
 
+**Update: We have provided the complete code and weight files for Pulse, tested on the mmRadpose dataset, which includes 3D labels derived from motion capture, making it particularly well-suited for analyzing patterns in accuracy variations regarding position and velocity.
+
+You can run the tests with a single click.
+
+**
+
 <p align="center">
   <img src="assets/visualization.png" width="99%">
 </p>
