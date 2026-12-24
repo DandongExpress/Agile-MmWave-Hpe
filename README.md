@@ -237,6 +237,7 @@ Settings of `configs/mmradpose.yaml`:
 
 - [RadarHPE-Toolbox](https://github.com/DandongExpress/RadarHPE-Toolbox): tutorial, shared data loaders, metrics and models for mmWave human pose estimation
 - [PULSE](https://github.com/DandongExpress/Doppler-Prompting-for-Stable-mmWave-based-Human-Pose-Estimation) (ICML 2026): Doppler as a screened motion prompt, for stable poses
+- [PPPR](https://github.com/DandongExpress/PPPR) (ACM IMWUT): an input for pose networks that describes each joint as one Gaussian, with an [interactive demo](https://dandongexpress.github.io/PPPR/)
 
 ---
 
