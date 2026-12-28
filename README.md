@@ -172,16 +172,14 @@ predicted, true = radarhpe.predict(model, radarhpe.load_sample())[1]     # [60 f
 
 ---
 
-## Results in the paper (HuPR)
+## Results in the paper
 
 | | Agile mmWave HPE |
 |---|---:|
 | Parameters | 5.1 M |
-| MAJPE | 64.16 mm |
-| PA-MAJPE | 60.29 mm |
 | Raspberry Pi 5 throughput | 18.2 FPS |
 
-These numbers are from the paper and were measured on HuPR. The checkpoints here are trained on mmRadPose, a different dataset with other people, radar and joints, so the two cannot be compared.
+The joint errors are in the [paper](https://arxiv.org/abs/2603.08236). They were measured on another public dataset, with other people, radar and joints, so they cannot be compared with the checkpoints here, which are trained on mmRadPose.
 
 ---
 
